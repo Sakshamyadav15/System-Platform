@@ -4,39 +4,53 @@ A distributed, scalable job processing platform built with FastAPI, PostgreSQL, 
 
 ## Architecture Overview
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                                   NGINX                                       │
-│                            (Load Balancer)                                    │
-│                              Port: 80                                         │
-└─────────────────────────────────────┬───────────────────────────────────────┘
-                                      │
-                    ┌─────────────────┴─────────────────┐
-                    │                                   │
-           ┌────────▼────────┐                ┌────────▼────────┐
-           │    API Server    │                │    API Server    │
-           │    (Replica 1)   │                │    (Replica 2)   │
-           │    Port: 8000    │                │    Port: 8001    │
-           └────────┬────────┘                └────────┬────────┘
-                    │                                   │
-                    └─────────────────┬─────────────────┘
-                                      │
-        ┌─────────────────────────────┼─────────────────────────────┐
-        │                             │                             │
-┌───────▼───────┐            ┌────────▼────────┐           ┌───────▼───────┐
-│   PostgreSQL   │            │      Redis       │           │   Job Queue   │
-│   (Database)   │            │  (Cache/Queue)   │           │ (FIFO List)   │
-│   Port: 5432   │            │   Port: 6379     │           │               │
-└───────▲───────┘            └────────▲────────┘           └───────┬───────┘
-        │                             │                             │
-        │                             │                             │
-        │         ┌───────────────────┴───────────────────┐        │
-        │         │                                       │        │
-        │  ┌──────▼──────┐                       ┌───────▼──────┐ │
-        │  │   Worker     │                       │    Worker    │ │
-        │  │  (Replica 1) │                       │  (Replica 2) │ │
-        └──┤             │                       │              ├─┘
-           └─────────────┘                       └──────────────┘
+```mermaid
+flowchart TB
+    Nginx["NGINX (Load Balancer)\nPort: 80"]
+
+    subgraph Application["API Servers"]
+        API1["API Server 1\nPort: 8000"]
+        API2["API Server 2\nPort: 8001"]
+    end
+
+    subgraph Infrastructure["Data & Queues"]
+        DB[("PostgreSQL\nPort: 5432")]
+        Redis[("Redis Cache\nPort: 6379")]
+        Queue[["Job Queue\nRedis LIST"]]
+    end
+
+    subgraph Processing["Background Workers"]
+        Worker1["Worker 1"]
+        Worker2["Worker 2"]
+    end
+
+    Nginx --> API1
+    Nginx --> API2
+
+    API1 --> DB
+    API1 --> Redis
+    API1 --> Queue
+
+    API2 --> DB
+    API2 --> Redis
+    API2 --> Queue
+
+    Queue --> Worker1
+    Queue --> Worker2
+
+    Worker1 -.-> DB
+    Worker1 -.-> Redis
+    Worker2 -.-> DB
+    Worker2 -.-> Redis
+    
+    style Nginx fill:#f9f,stroke:#333,stroke-width:2px
+    style API1 fill:#bbf,stroke:#333,stroke-width:2px
+    style API2 fill:#bbf,stroke:#333,stroke-width:2px
+    style DB fill:#bfb,stroke:#333,stroke-width:2px
+    style Redis fill:#fbb,stroke:#333,stroke-width:2px
+    style Queue fill:#ff9,stroke:#333,stroke-width:2px
+    style Worker1 fill:#ddd,stroke:#333,stroke-width:2px
+    style Worker2 fill:#ddd,stroke:#333,stroke-width:2px
 ```
 
 ## Features
@@ -64,6 +78,8 @@ A distributed, scalable job processing platform built with FastAPI, PostgreSQL, 
 
 ```
 System/
+├── docs/                       # Project documentation
+│   └── COMPREHENSIVE_PROJECT_GUIDE.md
 ├── docker-compose.yml          # Multi-service orchestration
 ├── gateway/
 │   └── nginx.conf              # Nginx reverse proxy config
@@ -71,21 +87,13 @@ System/
 │   ├── api/                    # API Service
 │   │   ├── app/
 │   │   │   ├── core/           # Configuration, Redis, Security
-│   │   │   │   ├── config.py
-│   │   │   │   ├── redis.py
-│   │   │   │   ├── security.py
-│   │   │   │   └── database.py
 │   │   │   ├── middleware/     # Rate limiting, CORS
-│   │   │   │   └── rate_limiter.py
 │   │   │   ├── models/         # SQLAlchemy models
 │   │   │   ├── repositories/   # Data access layer
 │   │   │   ├── routes/         # API endpoints
 │   │   │   ├── schemas/        # Pydantic schemas
 │   │   │   ├── services/       # Business logic
-│   │   │   │   ├── job_service.py
-│   │   │   │   └── cache_service.py
 │   │   │   ├── queue/          # Job queue
-│   │   │   │   └── job_queue.py
 │   │   │   ├── dependencies.py # FastAPI DI
 │   │   │   └── main.py         # Application entry
 │   │   ├── Dockerfile
@@ -176,12 +184,12 @@ python -m app.main
 ## API Endpoints
 
 ### Health Check
-```
+```http
 GET /health
 ```
 
 ### Jobs
-```
+```http
 POST   /api/v1/jobs          # Create a new job
 GET    /api/v1/jobs          # List all jobs (with pagination)
 GET    /api/v1/jobs/{id}     # Get job by ID
@@ -189,13 +197,15 @@ DELETE /api/v1/jobs/{id}     # Cancel a job
 ```
 
 ### Authentication
-```
+```http
 POST /api/v1/auth/login      # Login and get JWT
 POST /api/v1/auth/register   # Register new user
 GET  /api/v1/auth/me         # Get current user
 ```
 
-## Rate Limiting
+## System Mechanisms
+
+### Rate Limiting
 
 The API implements Token Bucket rate limiting:
 - **Authenticated users**: Rate limited by user ID
@@ -203,38 +213,26 @@ The API implements Token Bucket rate limiting:
 - **Default**: 100 requests per 60 seconds
 
 Response headers:
-```
+```http
 X-RateLimit-Limit: 100
 X-RateLimit-Remaining: 95
 X-RateLimit-Reset: 1704067200
 ```
 
-## Caching Strategy
+### Caching Strategy
 
-### Read-Through Cache
-1. Check Redis cache for job data
-2. If cache miss, fetch from PostgreSQL
-3. Store in cache with TTL
-4. Return data
+- **Read-Through Cache**: Check Redis cache for job data. If cache miss, fetch from PostgreSQL, store in cache with TTL, return data.
+- **Write-Through Cache**: Write to PostgreSQL, update Redis cache, return confirmation.
+- **Cache Invalidation**: Individual jobs are invalidated on update/delete. List caches use TTL-based expiration (60 seconds).
 
-### Write-Through Cache
-1. Write to PostgreSQL
-2. Update Redis cache
-3. Return confirmation
+### Job Queue
 
-### Cache Invalidation
-- Individual jobs: Invalidated on update/delete
-- List caches: TTL-based expiration (60 seconds)
+1. **Job Creation**: API receives request, creates DB record, enqueues to Redis.
+2. **Queue Storage**: Redis LIST with LPUSH (producer) / BRPOP (consumer).
+3. **Worker Processing**: Dequeue, fetch job from DB, process, update status.
+4. **Cache Invalidation**: Worker invalidates cache after processing.
 
-## Job Queue
-
-### Workflow
-1. **Job Creation**: API receives request → Creates DB record → Enqueues to Redis
-2. **Queue Storage**: Redis LIST with LPUSH (producer) / BRPOP (consumer)
-3. **Worker Processing**: Dequeue → Fetch job from DB → Process → Update status
-4. **Cache Invalidation**: Worker invalidates cache after processing
-
-### Job States
+**Job States**:
 - `PENDING` - Job created, waiting in queue
 - `PROCESSING` - Worker actively processing
 - `COMPLETED` - Successfully completed
@@ -252,27 +250,11 @@ X-RateLimit-Reset: 1704067200
 | `postgres` | 5432 | PostgreSQL database |
 | `redis` | 6379 | Redis cache/queue |
 
-## Monitoring
+## Operations
 
-### Health Checks
-All services include health checks:
-- **API**: `GET /health`
-- **PostgreSQL**: `pg_isready`
-- **Redis**: `redis-cli ping`
+### Scaling
 
-### Logs
-```bash
-# All services
-docker-compose logs -f
-
-# Specific service
-docker-compose logs -f api-1
-docker-compose logs -f worker-1
-```
-
-## Scaling
-
-### Horizontal Scaling
+**Horizontal Scaling**
 ```bash
 # Scale API servers
 docker-compose up -d --scale api-1=3
@@ -281,14 +263,48 @@ docker-compose up -d --scale api-1=3
 docker-compose up -d --scale worker-1=5
 ```
 
-### Nginx Load Balancing
+**Nginx Load Balancing**
 - Algorithm: `least_conn` (routes to server with fewest connections)
 - Health checks: Automatic failover on server failure
 
+### Monitoring
+
+All services include health checks:
+- **API**: `GET /health`
+- **PostgreSQL**: `pg_isready`
+- **Redis**: `redis-cli ping`
+
+```bash
+# View logs for all services
+docker-compose logs -f
+
+# View logs for specific service
+docker-compose logs -f api-1
+```
+
+### Troubleshooting
+
+**Redis Connection Failed**
+```bash
+docker-compose ps redis
+docker-compose logs redis
+```
+
+**Database Connection Error**
+```bash
+docker-compose exec postgres pg_isready
+docker-compose logs postgres
+```
+
+**Jobs Stuck in PENDING**
+```bash
+docker-compose logs worker-1 worker-2
+docker-compose exec redis redis-cli LLEN job_queue
+```
+
 ## Development
 
-### Code Style
-- **Python**: PEP 8 + Black formatter
+- **Code Style**: PEP 8 + Black formatter
 - **Type Hints**: Full typing with Pydantic validation
 - **Architecture**: Strict layered (routes → services → repositories)
 
@@ -296,34 +312,6 @@ docker-compose up -d --scale worker-1=5
 1. Define job schema in `services/api/app/schemas/`
 2. Add processing logic in `services/worker/app/jobs/`
 3. Update `JobProcessor` to handle new type
-
-## Troubleshooting
-
-### Common Issues
-
-**Redis Connection Failed**
-```bash
-# Check Redis is running
-docker-compose ps redis
-# Check Redis logs
-docker-compose logs redis
-```
-
-**Database Connection Error**
-```bash
-# Check PostgreSQL is healthy
-docker-compose exec postgres pg_isready
-# View database logs
-docker-compose logs postgres
-```
-
-**Jobs Stuck in PENDING**
-```bash
-# Check worker logs
-docker-compose logs worker-1 worker-2
-# Verify queue has jobs
-docker-compose exec redis redis-cli LLEN job_queue
-```
 
 ## License
 
